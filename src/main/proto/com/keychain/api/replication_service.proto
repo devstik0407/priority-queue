@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package com.keychain.api;
+
+option java_multiple_files = true;
+option java_package = "com.keychain.grpc.api";
+option java_outer_classname = "ReplicationServiceProto";
+
+/**
+ * Keychain Queue Replication Service gRPC API
+ *
+ * Provides inter-node replication operations for distributed queue deployments:
+ * - ReplicateMessage: Replicate enqueued message to replica nodes
+ * - ReplicateAck: Replicate acknowledgement across replicas
+ * - ReplicateNack: Replicate nack operation across replicas
+ * - SyncState: Synchronize state between nodes
+ */
+service QueueReplication {
+  /// Replicate a message to a replica node
+  rpc ReplicateMessage(ReplicateMessageRequest) returns (ReplicationResponse);
+
+  /// Replicate acknowledgement to replica nodes
+  rpc ReplicateAck(ReplicateAckRequest) returns (ReplicationResponse);
+
+  /// Replicate nack to replica nodes
+  rpc ReplicateNack(ReplicateNackRequest) returns (ReplicationResponse);
+
+  /// Synchronize queue state between nodes
+  rpc SyncState(SyncStateRequest) returns (SyncStateResponse);
+
+  /// Health check for replication service
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+// ============================================================================
+// Message Definitions
+// ============================================================================
+
+message HealthCheckRequest {
+  string node_id = 1;
+}
+
+message HealthCheckResponse {
+  string node_id = 1;
+  bool healthy = 2;
+  string message = 3;
+  int64 timestamp = 4;
+}
+
+/// Replicate message to replica nodes
+message ReplicateMessageRequest {
+  string queue_name = 1;
+  string message_id = 2;
+  bytes payload = 3;
+  int32 priority = 4;              // 0=LOW, 1=MEDIUM, 2=HIGH
+  int64 created_at = 5;            // Original creation timestamp
+  int64 ttl_ms = 6;                // Time-to-live
+  string source_node_id = 7;       // Primary node that originated the message
+}
+
+/// Replicate acknowledgement across cluster
+message ReplicateAckRequest {
+  string queue_name = 1;
+  string message_id = 2;
+  string consumer_id = 3;
+  int64 ack_timestamp = 4;
+  string source_node_id = 5;       // Node that received the acknowledgement
+}
+
+/// Replicate nack across cluster
+message ReplicateNackRequest {
+  string queue_name = 1;
+  string message_id = 2;
+  string consumer_id = 3;
+  bool return_to_front = 4;
+  int64 nack_timestamp = 5;
+  string source_node_id = 6;
+}
+
+/// Generic replication response
+message ReplicationResponse {
+  bool success = 1;
+  string error = 2;
+  int64 timestamp = 3;
+}
+
+/// Sync state request - retrieve messages from a queue on another node
+message SyncStateRequest {
+  string queue_name = 1;
+  string requesting_node_id = 2;
+  int64 since_timestamp = 3;      // Only retrieve changes since this timestamp
+}
+
+/// Sync state response - contains queue state snapshots
+message SyncStateResponse {
+  string queue_name = 1;
+  int64 snapshot_timestamp = 2;
+
+  // Messages currently in the queue
+  repeated ReplicatedMessage messages = 3;
+
+  // Metadata about the queue state
+  int64 total_enqueued = 4;
+  int64 total_acknowledged = 5;
+  int32 in_flight = 6;
+}
+
+/// Represents a message in the queue (for syncing state)
+message ReplicatedMessage {
+  string message_id = 1;
+  bytes payload = 2;
+  int32 priority = 3;
+  int64 created_at = 4;
+  int32 retry_count = 5;
+  bool in_flight = 6;              // true if currently being processed
+  int64 visibility_timeout_at = 7; // When message becomes visible again
+}

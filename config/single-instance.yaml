@@ -1,0 +1,24 @@
+# Single-Instance Configuration
+# Simple, single-node deployment for development and testing
+# Start with: java -jar keychain-queue-service.jar --config=single-instance.yaml
+
+server:
+  mode: SINGLE_INSTANCE
+  port: 50051
+
+# Queue definitions (optional, can be created dynamically)
+queues:
+  - name: orders
+    visibilityTimeoutMs: 30000
+    retryLimit: 3
+    defaultTtlMs: 86400000
+
+  - name: payments
+    visibilityTimeoutMs: 60000
+    retryLimit: 5
+    defaultTtlMs: 86400000
+
+  - name: notifications
+    visibilityTimeoutMs: 10000
+    retryLimit: 2
+    defaultTtlMs: 3600000

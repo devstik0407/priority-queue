@@ -1,0 +1,227 @@
+syntax = "proto3";
+
+package com.keychain.api;
+
+option java_multiple_files = true;
+option java_package = "com.keychain.grpc.api";
+option java_outer_classname = "QueueServiceProto";
+
+/**
+ * Keychain Queue Service gRPC API
+ *
+ * Provides high-performance queue operations:
+ * - Enqueue: Submit message with priority and optional TTL
+ * - Dequeue: Retrieve highest-priority available message
+ * - Acknowledge: Confirm successful processing
+ * - Nack: Mark message as not processed (returns to queue)
+ * - GetMetrics: Monitor queue health and throughput
+ * - SubscribeToQueue: Bidirectional streaming for subscriptions
+ */
+service QueueService {
+  /// Create a named queue with configuration
+  rpc CreateQueue(CreateQueueRequest) returns (CreateQueueResponse);
+
+  /// Enqueue a message to a queue
+  rpc Enqueue(EnqueueRequest) returns (EnqueueResponse);
+
+  /// Dequeue the highest-priority available message
+  rpc Dequeue(DequeueRequest) returns (Message);
+
+  /// Acknowledge successful processing of a message
+  rpc Acknowledge(AcknowledgeRequest) returns (AcknowledgeResponse);
+
+  /// Not-acknowledge: return message to queue without processing
+  rpc Nack(NackRequest) returns (NackResponse);
+
+  /// Get metrics for a specific queue
+  rpc GetMetrics(MetricsRequest) returns (QueueMetricsResponse);
+
+  /// Stream messages as they become available (bidirectional)
+  rpc SubscribeToQueue(stream SubscribeRequest) returns (stream Message);
+
+  /// Bulk enqueue multiple messages (streaming)
+  rpc BulkEnqueue(stream EnqueueRequest) returns (stream EnqueueResponse);
+
+  /// List all queue names
+  rpc ListQueues(Empty) returns (ListQueuesResponse);
+
+  /// Get detailed metrics for all queues
+  rpc GetAllMetrics(Empty) returns (AllMetricsResponse);
+
+  /// Get queue metadata including leader and follower nodes (for distributed mode)
+  rpc GetQueueMetadata(QueueMetadataRequest) returns (QueueMetadata);
+}
+
+// ============================================================================
+// Message Definitions
+// ============================================================================
+
+message Empty {}
+
+/// Priority levels for messages
+enum Priority {
+  PRIORITY_UNSPECIFIED = 0;
+  LOW = 1;
+  MEDIUM = 2;
+  HIGH = 3;
+}
+
+/// Create queue request
+message CreateQueueRequest {
+  string queue_name = 1;
+  int64 visibility_timeout_ms = 2;  // Default: 30000 (30 seconds)
+  int32 retry_limit = 3;             // Default: 3
+  int64 default_ttl_ms = 4;          // Default: 86400000 (24 hours)
+}
+
+message CreateQueueResponse {
+  string queue_name = 1;
+  bool created = 2;  // true if newly created, false if already existed
+}
+
+/// Enqueue request - add message to queue
+message EnqueueRequest {
+  string queue_name = 1;
+  bytes payload = 2;                  // Message data (opaque blob)
+  Priority priority = 3;              // Message priority
+  int64 ttl_ms = 4;                  // Optional: message time-to-live in ms
+                                     // If 0, uses queue's default TTL
+}
+
+message EnqueueResponse {
+  string message_id = 1;              // Unique message identifier
+  int64 timestamp = 2;                // Enqueue timestamp (ms since epoch)
+}
+
+/// Dequeue request - retrieve message from queue
+message DequeueRequest {
+  string queue_name = 1;
+  string consumer_id = 2;             // Optional: consumer identifier for tracking
+}
+
+/// Message - represents a queue message
+message Message {
+  string id = 1;                      // Unique message identifier
+  bytes payload = 2;                  // Message data
+  Priority priority = 3;              // Message priority
+  int64 created_at = 4;               // Creation timestamp (ms since epoch)
+  int32 retry_count = 5;              // Number of times this message was retried
+  string queue_name = 6;              // Queue name
+}
+
+/// Acknowledge request - confirm message processing
+message AcknowledgeRequest {
+  string queue_name = 1;
+  string message_id = 2;
+}
+
+message AcknowledgeResponse {
+  bool success = 1;                   // true if acknowledged, false if not found
+  string error = 2;                   // Error message if unsuccessful
+}
+
+/// Nack request - return message to queue
+message NackRequest {
+  string queue_name = 1;
+  string message_id = 2;
+  bool return_to_front = 3;           // If true, returns to front of queue (high priority)
+                                      // If false, returns to back (re-enters normal queue)
+}
+
+message NackResponse {
+  bool success = 1;
+  string error = 2;
+}
+
+/// Metrics request - get queue metrics
+message MetricsRequest {
+  string queue_name = 1;
+}
+
+message QueueMetricsResponse {
+  string queue_name = 1;
+  int64 total_enqueued = 2;           // Total messages enqueued (counter)
+  int64 total_acknowledged = 3;       // Total messages acknowledged (counter)
+  int64 total_dlq_moved = 4;          // Total messages in DLQ (counter)
+  int32 ready_high = 5;               // Ready messages with HIGH priority
+  int32 ready_medium = 6;             // Ready messages with MEDIUM priority
+  int32 ready_low = 7;                // Ready messages with LOW priority
+  int32 in_flight = 8;                // Currently in-flight messages
+  int64 oldest_message_age_seconds = 9; // Age of oldest message (seconds)
+  int32 dlq_size = 10;                // Dead-letter queue size
+  int64 timestamp = 11;               // Metrics snapshot timestamp
+}
+
+/// Subscribe request - for bidirectional streaming subscription
+message SubscribeRequest {
+  string queue_name = 1;
+  string consumer_id = 2;
+  int32 batch_size = 3;               // Max messages to receive in batch (default: 1)
+  bool auto_ack = 4;                  // If true, auto-acknowledge received messages
+}
+
+/// List queues response
+message ListQueuesResponse {
+  repeated string queue_names = 1;
+  int32 total_queues = 2;
+}
+
+/// All metrics response - metrics for all queues
+message AllMetricsResponse {
+  repeated QueueMetricsResponse queue_metrics = 1;
+  int64 timestamp = 2;
+}
+
+/// Node information for distributed queue routing
+message NodeInfo {
+  string node_id = 1;        // Node identifier
+  string host = 2;           // Host/IP address
+  int32 port = 3;            // gRPC port
+  string region = 4;         // Geographic region
+}
+
+/// Metadata request for distributed queue
+message QueueMetadataRequest {
+  string queue_name = 1;     // Queue to get metadata for
+}
+
+/// Queue metadata including leader and follower information (distributed mode)
+message QueueMetadata {
+  string queue_name = 1;
+  NodeInfo leader = 2;       // Leader node for this queue
+  repeated NodeInfo followers = 3;  // Replica nodes for this queue
+  bool is_distributed = 4;   // true if running in distributed mode
+  string cluster_name = 5;   // Cluster identifier
+  int32 replication_factor = 6;  // Number of replicas
+}
+
+// ============================================================================
+// Error Codes
+// ============================================================================
+
+/*
+Error responses use gRPC standard status codes:
+
+OK (0):                  Success
+CANCELLED (1):           Operation cancelled
+UNKNOWN (2):             Unknown error
+INVALID_ARGUMENT (3):    Invalid argument (missing queue, invalid priority, etc)
+DEADLINE_EXCEEDED (4):   Operation timeout
+NOT_FOUND (5):           Queue or message not found
+ALREADY_EXISTS (6):      Queue already exists
+PERMISSION_DENIED (7):   Permission denied
+RESOURCE_EXHAUSTED (8):  Resource exhausted (queue full, etc)
+FAILED_PRECONDITION (9): Operation precondition not met
+ABORTED (10):            Operation aborted (concurrent modification)
+OUT_OF_RANGE (11):       Out of range
+UNIMPLEMENTED (12):      Operation not implemented
+INTERNAL (13):           Internal error
+UNAVAILABLE (14):        Service unavailable
+DATA_LOSS (15):          Data loss
+UNAUTHENTICATED (16):    Authentication required
+
+Example error details in message field:
+  "Queue not found: orders"
+  "Invalid priority: URGENT"
+  "Message not found: msg-123"
+*/

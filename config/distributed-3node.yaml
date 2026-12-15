@@ -1,0 +1,72 @@
+# Multi-Node Distributed Configuration
+# 3-node cluster with async replication
+# Start each node with:
+#   Node 1: java -jar keychain-queue-service.jar --config=distributed-3node.yaml --node-id=node-1
+#   Node 2: java -jar keychain-queue-service.jar --config=distributed-3node.yaml --node-id=node-2
+#   Node 3: java -jar keychain-queue-service.jar --config=distributed-3node.yaml --node-id=node-3
+
+server:
+  mode: DISTRIBUTED
+  clusterName: production-queue-cluster
+  discoveryMode: STATIC
+
+cluster:
+  nodes:
+    - id: node-1
+      host: localhost
+      port: 50051
+      region: us-east-1
+
+    - id: node-2
+      host: localhost
+      port: 50052
+      region: us-east-1
+
+    - id: node-3
+      host: localhost
+      port: 50053
+      region: us-east-1
+
+    - id: node-4
+      host: localhost
+      port: 50054
+      region: us-east-1
+
+# Queue definitions with distribution settings
+queues:
+  - name: orders
+    visibilityTimeoutMs: 30000
+    retryLimit: 3
+    defaultTtlMs: 86400000
+    shardCount: 3
+    replicationFactor: 2
+    replicationMode: ASYNC
+
+  - name: payments
+    visibilityTimeoutMs: 60000
+    retryLimit: 5
+    defaultTtlMs: 86400000
+    shardCount: 3
+    replicationFactor: 2
+    replicationMode: SYNC  # Strong consistency for payments
+
+  - name: notifications
+    visibilityTimeoutMs: 10000
+    retryLimit: 2
+    defaultTtlMs: 3600000
+    shardCount: 2
+    replicationFactor: 2
+    replicationMode: ASYNC
+
+# Replication settings
+replication:
+  enabled: true
+  mode: ASYNC
+  conflictResolution: LAST_WRITE_WINS
+  replicationLagMs: 100
+
+# Health checking
+health:
+  checkIntervalMs: 5000
+  timeoutMs: 2000
+  consecutiveFailuresThreshold: 3

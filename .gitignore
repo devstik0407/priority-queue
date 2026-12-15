@@ -1,0 +1,61 @@
+# Build artifacts
+target/
+*.jar
+*.war
+*.nar
+*.ear
+*.zip
+*.tar.gz
+*.rar
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+*.iml
+*.iws
+*.ipr
+
+# Maven
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# Gradle
+.gradle/
+build/
+gradle/
+
+# Local configuration
+*.log
+local.properties
+.classpath
+.project
+.settings/
+bin/
+
+# Temporary files
+*.tmp
+*.bak
+.env
+.env.local
+
+# Node
+node_modules/
+npm-debug.log
+
+# Rough work (non-committed documentation)
+rough-work/
+
+# System files
+Thumbs.db
+.DS_Store
