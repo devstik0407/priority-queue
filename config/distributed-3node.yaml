@@ -27,11 +27,6 @@ cluster:
       port: 50053
       region: us-east-1
 
-    - id: node-4
-      host: localhost
-      port: 50054
-      region: us-east-1
-
 # Queue definitions with distribution settings
 queues:
   - name: orders

@@ -506,6 +506,10 @@ public class RaftNode {
         return state.getCurrentTerm();
     }
 
+    public String getVotedFor() {
+        return state.getVotedFor();
+    }
+
     public long getCommitIndex() {
         return commitIndex;
     }

@@ -23,6 +23,13 @@
 
     <dependencies>
         <!-- gRPC dependencies -->
+        <!-- OkHttp for client channels (pure Java, no native transport issues on WSL2) -->
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-okhttp</artifactId>
+            <version>${grpc.version}</version>
+        </dependency>
+        <!-- Netty for server transport (required for gRPC server) -->
         <dependency>
             <groupId>io.grpc</groupId>
             <artifactId>grpc-netty-shaded</artifactId>

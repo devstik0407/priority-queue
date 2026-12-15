@@ -14,6 +14,7 @@ import com.keychain.distribution.QueueRouter;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import io.grpc.protobuf.services.ProtoReflectionService;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -52,14 +53,16 @@ public class GrpcServer {
             initializeRaft();
         }
 
-        ServerBuilder<?> serverBuilder = ServerBuilder.forPort(port)
+        // Use NettyServerBuilder explicitly (OkHttp doesn't support servers)
+        NettyServerBuilder serverBuilder = NettyServerBuilder.forPort(port)
                 .addService(new QueueServiceGrpcImpl(queueService))
                 .maxInboundMessageSize(16 * 1024 * 1024)  // 16MB max message size
                 .addService(ProtoReflectionService.newInstance());  // Enable gRPC reflection for grpcurl
 
         // Add Raft consensus service if initialized
         if (raftNode != null) {
-            serverBuilder.addService(new RaftConsensusServiceImpl(raftNode));
+            ClusterTopology topology = QueueModeConfig.getClusterTopology();
+            serverBuilder.addService(new RaftConsensusServiceImpl(raftNode, topology));
             logger.info("Raft consensus service registered");
         }
 

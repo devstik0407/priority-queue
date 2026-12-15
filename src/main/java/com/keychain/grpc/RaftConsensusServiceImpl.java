@@ -3,6 +3,8 @@ package com.keychain.grpc;
 import com.keychain.grpc.api.*;
 import com.keychain.raft.RaftNode;
 import com.keychain.raft.RaftLog;
+import com.keychain.cluster.ClusterTopology;
+import com.keychain.cluster.NodeInfo;
 import io.grpc.stub.StreamObserver;
 import java.util.logging.Logger;
 import java.util.logging.Level;
@@ -15,9 +17,15 @@ public class RaftConsensusServiceImpl extends RaftConsensusGrpc.RaftConsensusImp
     private static final Logger logger = Logger.getLogger(RaftConsensusServiceImpl.class.getName());
 
     private final RaftNode raftNode;
+    private final ClusterTopology topology;
 
     public RaftConsensusServiceImpl(RaftNode raftNode) {
+        this(raftNode, null);
+    }
+
+    public RaftConsensusServiceImpl(RaftNode raftNode, ClusterTopology topology) {
         this.raftNode = raftNode;
+        this.topology = topology;
     }
 
     /**
@@ -141,24 +149,47 @@ public class RaftConsensusServiceImpl extends RaftConsensusGrpc.RaftConsensusImp
 
             // Build cluster nodes info
             java.util.List<com.keychain.grpc.api.ClusterNode> clusterNodes = new java.util.ArrayList<>();
-            // Note: topology not passed to this service, so we can't populate this
-            // In production, inject topology or maintain locally
+            if (topology != null) {
+                for (NodeInfo nodeInfo : topology.getAllNodes()) {
+                    com.keychain.grpc.api.ClusterNode clusterNode = com.keychain.grpc.api.ClusterNode.newBuilder()
+                            .setNodeId(nodeInfo.getNodeId())
+                            .setHost(nodeInfo.getHost())
+                            .setPort(nodeInfo.getPort())
+                            .setStatus(nodeInfo.getStatus().toString())
+                            .setRegion(nodeInfo.getRegion())
+                            .setLastHeartbeat(nodeInfo.getLastHeartbeat())
+                            .build();
+                    clusterNodes.add(clusterNode);
+                }
+            }
 
-            // Build response
-            GetStateResponse response = GetStateResponse.newBuilder()
+            // Build response with all available state
+            GetStateResponse.Builder responseBuilder = GetStateResponse.newBuilder()
                     .setCurrentTerm(raftNode.getCurrentTerm())
-                    .setVotedFor(raftNode.getLog().getLastIndex() > 0 ? "unknown" : "")
                     .setCommitIndex(raftNode.getCommitIndex())
                     .setLastApplied(raftNode.getLastApplied())
-                    .setRole(raftNode.getRole().name())
-                    .setLeaderId(raftNode.getLeaderId() != null ? raftNode.getLeaderId() : "")
-                    .addAllClusterNodes(clusterNodes)
-                    .build();
+                    .setRole(raftNode.getRole().name());
+
+            // Set votedFor if available (get from RaftNode's persistent state)
+            String votedFor = raftNode.getVotedFor();
+            if (votedFor != null && !votedFor.isEmpty()) {
+                responseBuilder.setVotedFor(votedFor);
+            }
+
+            // Set leaderId if known
+            if (raftNode.getLeaderId() != null && !raftNode.getLeaderId().isEmpty()) {
+                responseBuilder.setLeaderId(raftNode.getLeaderId());
+            }
+
+            // Add cluster nodes
+            responseBuilder.addAllClusterNodes(clusterNodes);
+
+            GetStateResponse response = responseBuilder.build();
 
             responseObserver.onNext(response);
             responseObserver.onCompleted();
 
-            logger.fine("Sent GetState response");
+            logger.fine("Sent GetState response with " + clusterNodes.size() + " cluster nodes");
         } catch (Exception e) {
             logger.log(Level.SEVERE, "Error handling GetState", e);
             responseObserver.onError(e);

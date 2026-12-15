@@ -3,10 +3,7 @@ package com.keychain.raft;
 import io.grpc.Channel;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
-import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
-import io.grpc.netty.shaded.io.netty.channel.ChannelOption;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,11 +26,10 @@ public class RaftChannelManager {
         this.channels = new ConcurrentHashMap<>();
         this.nodeAddresses = new ConcurrentHashMap<>();
 
-        // Set JVM properties for WSL2 IPv4-only networking
+        // Set JVM properties for IPv4 preference
         System.setProperty("java.net.preferIPv4Stack", "true");
         System.setProperty("java.net.preferIPv4Addresses", "true");
-        System.setProperty("io.netty.ipv6.addresses.preferred", "false");
-        logger.info("DEBUG: Configured JVM for IPv4-only networking");
+        logger.info("DEBUG: Configured JVM for IPv4-preferred networking. Using OkHttp transport for gRPC.");
     }
 
     /**
@@ -65,8 +61,8 @@ public class RaftChannelManager {
     }
 
     /**
-     * Create a new gRPC channel to a node.
-     * Uses NettyChannelBuilder with explicit socket options for WSL2 IPv4-only compatibility.
+     * Create a new gRPC channel to a node using OkHttp transport.
+     * OkHttp is pure Java and doesn't have WSL2 IPv6/IPv4 compatibility issues.
      */
     private ManagedChannel createChannel(String nodeId) {
         String address = nodeAddresses.get(nodeId);
@@ -78,64 +74,20 @@ public class RaftChannelManager {
         String host = parts[0];
         int port = Integer.parseInt(parts[1]);
 
-        logger.info("Creating gRPC channel to " + nodeId + " at " + address);
+        logger.info("Creating OkHttp gRPC channel to " + nodeId + " at " + address);
 
-        // Try to resolve hostname to IPv4 address explicitly for WSL2 compatibility
-        String resolvedHost = host;
-        try {
-            InetAddress[] addresses = InetAddress.getAllByName(host);
-            for (InetAddress addr : addresses) {
-                // Prefer IPv4 addresses
-                if (!addr.getHostAddress().contains(":")) {
-                    resolvedHost = addr.getHostAddress();
-                    logger.info("Resolved " + host + " to IPv4 address: " + resolvedHost);
-                    break;
-                }
-            }
-            if (resolvedHost.equals(host)) {
-                logger.warning("No IPv4 address found for " + host + ", using hostname as-is");
-            }
-        } catch (UnknownHostException e) {
-            logger.warning("Failed to resolve hostname " + host + ", using as-is: " + e.getMessage());
-        }
+        // Use OkHttp-based ManagedChannelBuilder (pure Java, no native transport issues)
+        ManagedChannel channel = ManagedChannelBuilder
+                .forAddress(host, port)
+                .usePlaintext()  // No SSL/TLS for now (add in production)
+                .keepAliveTime(30, TimeUnit.SECONDS)
+                .keepAliveTimeout(10, TimeUnit.SECONDS)
+                .keepAliveWithoutCalls(true)
+                .maxRetryAttempts(3)
+                .build();
 
-        try {
-            // Use NettyChannelBuilder for more control over socket options
-            NettyChannelBuilder builder = NettyChannelBuilder
-                    .forAddress(resolvedHost, port)
-                    .usePlaintext()  // No SSL/TLS for now (add in production)
-                    .keepAliveTime(30, TimeUnit.SECONDS)
-                    .keepAliveTimeout(10, TimeUnit.SECONDS)
-                    .keepAliveWithoutCalls(true)
-                    .maxRetryAttempts(3)
-                    .retryBufferSize(16 * 1024 * 1024)
-                    .perRpcBufferLimit(1024 * 1024)
-                    .idleTimeout(CHANNEL_IDLE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-
-            // Set socket options to force IPv4 only
-            // This is critical for WSL2 compatibility
-            builder.channelType(io.grpc.netty.shaded.io.netty.channel.socket.nio.NioSocketChannel.class);
-            builder.withOption(ChannelOption.SO_KEEPALIVE, true);
-
-            ManagedChannel channel = builder.build();
-            logger.info("Successfully created NettyChannelBuilder channel to " + nodeId + " at " + resolvedHost + ":" + port);
-            return channel;
-        } catch (Exception e) {
-            logger.log(Level.WARNING, "Failed to create NettyChannelBuilder, falling back to standard ManagedChannelBuilder: " + e.getMessage(), e);
-            // Fallback to standard builder
-            ManagedChannel channel = ManagedChannelBuilder
-                    .forAddress(resolvedHost, port)
-                    .usePlaintext()
-                    .keepAliveTime(30, TimeUnit.SECONDS)
-                    .keepAliveTimeout(10, TimeUnit.SECONDS)
-                    .keepAliveWithoutCalls(true)
-                    .maxRetryAttempts(3)
-                    .retryBufferSize(16 * 1024 * 1024)
-                    .perRpcBufferLimit(1024 * 1024)
-                    .idleTimeout(CHANNEL_IDLE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                    .build();
-            return channel;
-        }
+        logger.info("Successfully created OkHttp channel to " + nodeId + " at " + host + ":" + port);
+        return channel;
     }
 
     /**
