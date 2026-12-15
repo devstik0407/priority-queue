@@ -708,6 +708,78 @@ Result: Minimal rebalancing (~25% of queues migrate)
         On first dequeue, old leader redirects to new leader
 ```
 
+### Rebalancing on Node Leave (Failure + Recovery)
+
+```
+Phase 1: Node Goes Down
+Scenario: Node-1 crashes (3 nodes → 2 healthy nodes)
+
+Old mapping (3 nodes × 160 = 480 positions):
+  "orders" -> Node-1 (hash("orders") % 480 = 101)
+  "payments" -> Node-2 (hash("payments") % 480 = 234)
+  "notifications" -> Node-3 (hash("notifications") % 480 = 367)
+  "users" -> Node-1
+
+Admin detects failure:
+  - Monitoring alerts on Node-1 unreachable
+  - Replication logs show "Failed to replicate to node-1"
+
+Admin marks Node-1 UNHEALTHY:
+  POST /ClusterManagement/MarkNodeUnhealthy {"node_id": "node-1"}
+  - Raft syncs: Node-1.status = UNHEALTHY
+  - All nodes see updated topology
+
+Phase 2: Rebalancing Script Runs
+Admin triggers rebalancing script:
+  ./scripts/rebalance-cluster.sh --nodes="node-1,node-2,node-3" --factor=2
+
+Script recalculates hash ring (2 healthy nodes × 160 = 320 positions):
+  "orders" = 2451 % 320 = 171 -> Node-2 (NEW: was Node-1)
+  "payments" = 1823 % 320 = 143 -> Node-2 (SAME)
+  "notifications" = 5467 % 320 = 227 -> Node-3 (SAME)
+  "users" = 3200 % 320 = 80 -> Node-2 (NEW: was Node-1)
+
+Message migration:
+  Node-2 (new leader for "orders", "users"):
+    - Reads from replica cache or committed log
+    - Has messages originally on Node-1
+    - Replicates all messages to Node-3
+
+  Node-3:
+    - Receives replicated data from Node-2
+    - Becomes replica for newly assigned queues
+
+Result: ~50% of queues migrate from Node-1
+        All messages re-replicated to healthy nodes
+        Node-1 completely removed from routing
+
+Phase 3: Node Restarts
+Node-1 restarts:
+  - Loads config file (3 nodes)
+  - Raft catches up via log replay
+  - Rejoins cluster with UNHEALTHY status
+  - Does NOT automatically participate in queue operations
+
+Admin marks Node-1 healthy again:
+  POST /ClusterManagement/MarkNodeHealthy {"node_id": "node-1"}
+  - Raft syncs: Node-1.status = HEALTHY
+  - Topology now 3 nodes again
+
+Phase 4: Optional Re-Rebalancing
+Admin triggers rebalancing to restore 3-node distribution:
+  ./scripts/rebalance-cluster.sh --nodes="node-1,node-2,node-3" --factor=2
+
+Script recalculates hash (3 nodes × 160 = 480 positions):
+  "orders" = 2451 % 480 = 101 -> Node-1 (BACK to original)
+  "users" = 3200 % 480 = 160 -> Node-1 (BACK to original)
+  etc.
+
+Message flow:
+  Current leaders replicate messages to Node-1
+  Node-1 catches up as it receives replicated data
+  After sync, Node-1 ready to serve as leader again
+```
+
 ---
 
 ## Node Failure Handling
@@ -746,34 +818,80 @@ Recovery when Node-2 restarts:
 
 ```
 Initial state:
-  Queue "orders": Leader=Node-1, Replicas=[Node-2, Node-3]
+  Queue "orders": Leader=Node-1 (from hash ring), Replicas=[Node-2, Node-3]
+  Total nodes: 3
 
 Node-1 crashes:
 
 Client behavior:
   Enqueue on Node-1: Connection refused
 
-Manual intervention required:
-  Admin detects failure (logs, monitoring)
-  Admin checks GetQueueMetadata: Returns Node-2, Node-3 as available
-  Admin redirects clients to Node-2 (replica with messages)
+Phase 1: Detect Failure (Manual Monitoring)
+  Admin notices:
+  - Connection errors to Node-1
+  - Replication failures: "Failed to replicate to node-1"
+  - Health metrics show Node-1 unreachable
 
-Node-2 as new temporary leader:
-  Accepts enqueue, dequeue, acknowledge
-  Replicates to Node-3 (and attempts Node-1, fails)
-  At-least-once delivery still guaranteed
+Phase 2: Mark Node UNHEALTHY (Admin API Call)
+  Admin calls:
+    POST /ClusterManagement/MarkNodeUnhealthy {"node_id": "node-1"}
 
-Automatic Raft behavior:
-  Raft leader (maybe Node-3) updates topology
-  ClusterTopology.setNodeStatus("node-1", UNHEALTHY)
-  Syncs across cluster
-  QueueRouter.getAvailableReplica() returns Node-2
+  Raft updates and syncs:
+    - ClusterTopology.nodes["node-1"].status = UNHEALTHY
+    - Syncs to all nodes via Raft consensus
+    - QueueRouter now filters Node-1 from getAvailableReplica()
 
-Recovery when Node-1 restarts:
-  Node-1 starts, loads config
-  Raft catches Node-1 up with log replay
-  Topology updated: Node-1 status = HEALTHY
-  Can resume as leader (or already migrated)
+Phase 3: Rebalance Queues (Script-Triggered)
+  Admin runs rebalancing script:
+    ./scripts/rebalance-cluster.sh --nodes="node-1,node-2,node-3" --factor=2
+
+  Rebalancing algorithm:
+    1. Hash ring recalculation (only healthy nodes: Node-2, Node-3)
+       hash("orders") % 2 → NEW LEADER = Node-2 (was Node-1)
+
+    2. Message migration
+       Old leader (Node-1) is unreachable, so:
+       - New leader (Node-2) becomes primary
+       - Copies messages from its replica cache (or from committed log)
+       - Replicates to Node-3
+
+    3. Replica list update
+       Old: [Node-2, Node-3]
+       New: [Node-3] (Node-1 filtered out as UNHEALTHY)
+
+  Result:
+    - Queue "orders" now: Leader=Node-2, Replicas=[Node-3]
+    - All healthy nodes have updated hash ring
+    - Messages rebalanced to new leader
+
+Phase 4: Client Redirection (Manual)
+  Admin or clients:
+    - Query GetQueueMetadata for "orders"
+    - Sees new leader=Node-2
+    - Redirect enqueue/dequeue to Node-2
+
+  Node-2 as new leader:
+    Accepts enqueue, dequeue, acknowledge
+    Replicates to Node-3
+    At-least-once delivery guaranteed
+
+Phase 5: Node Recovery (Optional)
+  Node-1 restarts:
+    - Loads config (3 nodes in config)
+    - Raft catches up via log replay
+    - Rejoins cluster
+
+  Admin marks healthy:
+    POST /ClusterManagement/MarkNodeHealthy {"node_id": "node-1"}
+
+  Raft updates topology:
+    - ClusterTopology.nodes["node-1"].status = HEALTHY
+    - All nodes recalculate hash with 3 nodes again
+
+  Optional re-rebalancing:
+    - Admin runs rebalancing again to restore 3-node distribution
+    - Some queues migrate back to Node-1
+    - Node-1 receives replicated messages as it catches up
 ```
 
 ### Scenario 3: Cluster Partition (Network Split)
@@ -816,29 +934,89 @@ Message loss risk:
 
 ### Best Practices for Failure Handling
 
-1. **Monitor Raft leader election**
-   - Expected time: < 1 second
-   - Logs will show "Became leader for term X"
+1. **Queue Rebalancing Process (Manual Workflow)**
 
-2. **For single node failure (3-node cluster)**
-   - System continues with 2 nodes (67% capacity)
-   - No manual intervention needed if using ASYNC replication
-   - For SYNC, majority still available (2/3)
+   **Step 1: Detect Failure**
+   - Monitor node health via metrics (latency, timeouts, errors)
+   - Alert when node unreachable or replications failing
+   - Query GetState API to check node status
 
-3. **For 2 node failure (3-node cluster)**
-   - System unavailable
-   - Manual intervention: Restart failed node, wait for Raft recovery
-   - Or deploy new node with same node-id, let it join cluster
+   **Step 2: Mark Node UNHEALTHY (Admin Action)**
+   ```
+   POST /ClusterManagement/MarkNodeUnhealthy {"node_id": "node-X"}
+   ```
+   - Raft updates and syncs topology to all nodes
+   - QueueRouter filters this node from getAvailableReplica()
 
-4. **For network partition**
-   - Majority partition continues to serve (safety)
-   - Minority partition becomes unavailable
-   - Wait for network healing or manually restart partition
+   **Step 3: Run Rebalancing Script (Admin Action)**
+   ```
+   ./scripts/rebalance-cluster.sh --nodes="..." --factor=2
+   ```
+   - Script recalculates consistent hash ring (excludes UNHEALTHY nodes)
+   - Determines new leaders and replicas for all queues
+   - Initiates message replication to new leaders
+   - Waits for replication to complete
 
-5. **For repeated failures**
-   - Implement circuit breaker in clients
-   - Fallback to replica node after leader timeout (3-5 seconds)
-   - Log all replication failures for post-mortem analysis
+   **Step 4: Client Redirection (Application Action)**
+   - Applications query GetQueueMetadata for new leaders
+   - Redirect enqueue/dequeue requests to new leaders
+   - Or: Use smart load balancer that queries GetQueueMetadata
+
+2. **Monitor Raft and Topology**
+   - Log key events:
+     - "Became leader for term X" (Raft election)
+     - "Failed to replicate to node-X" (Node unreachable)
+     - "Marked node-X: UNHEALTHY" (Admin action)
+   - GetState API shows current leader and node status
+   - Replication logs show message flow to new replicas
+
+3. **For single node failure (3-node cluster)**
+   - Cluster continues with 2 healthy nodes (67% capacity)
+   - Workflow:
+     1. Detect failure via metrics
+     2. Admin: MarkNodeUnhealthy("node-1")
+     3. Admin: Run rebalancing script
+     4. Script: Queues migrate to remaining nodes
+     5. App: Query GetQueueMetadata, redirect to new leaders
+   - ASYNC replication: Rebalancing faster (fire-and-forget)
+   - SYNC replication: Rebalancing slower (wait for majority writes)
+   - Raft majority: Still available (2/3 nodes)
+
+4. **For 2 node failure (3-node cluster)**
+   - System degraded: Only 1 node available
+   - Raft cannot achieve majority (1/3)
+   - Writes fail (cannot commit via Raft)
+   - Workflow:
+     1. Detect: 2 nodes unreachable
+     2. Restart failed nodes OR deploy replacement nodes
+     3. Wait for Raft to regain majority
+     4. Admin: MarkNodeHealthy for recovered nodes
+     5. Admin: Run rebalancing to restore distribution
+
+5. **For network partition**
+   - Majority partition (2/3 nodes): Continues operating
+     - Can achieve Raft consensus
+     - Rebalancing works normally
+     - Excludes minority partition from routing
+
+   - Minority partition (1/3 node): Becomes unavailable
+     - Cannot achieve Raft majority
+     - Automatically marked UNHEALTHY by majority
+     - Requests fail (not in quorum)
+
+   - Recovery:
+     - Wait for network healing
+     - Majority and minority rejoin
+     - Raft re-elects leader with all 3 nodes
+     - Admin: MarkNodeHealthy for minority nodes
+     - Admin: Run rebalancing to restore 3-node distribution
+
+6. **For repeated failures**
+   - Implement circuit breaker: Fail fast after 3-5 second timeout
+   - Fallback: Call GetQueueMetadata to get current leader
+   - Retry: Redirect to new leader via updated metadata
+   - Log: All replication failures and topology changes for analysis
+   - Monitor: Set alerts on consecutive node failures
 
 ---
 

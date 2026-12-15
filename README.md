@@ -294,7 +294,8 @@ java -jar target/keychain-queue-service-jar-with-dependencies.jar \
 - **Raft consensus** for cluster leadership and topology synchronization
 - **Consistent hashing** for deterministic queue → node mapping
 - **Sync/Async replication** for high availability
-- **Health-based failover** to replica nodes when primary is down
+- **Manual rebalancing** via admin API and scripts when nodes go down
+- **Health-based filtering** in QueueRouter (excludes UNHEALTHY nodes from replicas)
 
 ### Prerequisites for Multi-Instance
 
@@ -469,43 +470,103 @@ Both should show same `total_enqueued` count.
 
 ## Manual Steps for Node Failure
 
-When a node in the cluster goes down, the system does **NOT automatically failover**. You must manually intervene:
+When a node in the cluster goes down, manual intervention is required to trigger queue rebalancing. The process involves detecting the failure, marking the node UNHEALTHY via API, and running a rebalancing script.
 
 ### Scenario: Node-2 (Queue Leader) Crashes
 
-1. **Detect the Failure**
+**Phase 1: Detect Failure (Manual Monitoring)**
+
+1. **Monitor for Node Failure**
    - Clients get connection errors trying to reach node-2
    - Application logs show "Failed to replicate to node-2"
+   - Health metrics show node-2 unreachable or high latency
+   - Admin dashboard alerts on node-2 metrics
 
-2. **Identify Replica Node**
-   - From earlier `GetQueueMetadata`, we know node-3 is replica for "orders"
-   - Node-3 has copy of all messages from node-2
+**Phase 2: Mark Node as UNHEALTHY (Admin Action)**
 
-3. **Redirect Clients to Replica (node-3)**
+2. **Call API to Mark Node UNHEALTHY**
    ```bash
-   # Instead of sending to node-2:50052, send to node-3:50053
+   # API call to any healthy node to mark node-2 as UNHEALTHY
+   # This updates ClusterTopology on all nodes via Raft
    grpcurl -plaintext \
-       -d '{"queue_name": "orders", "payload": "...", "priority": "HIGH"}' \
-       localhost:50053 \
-       com.keychain.api.QueueService/Enqueue
+       -d '{"node_id": "node-2"}' \
+       localhost:50051 \
+       com.keychain.api.ClusterManagement/MarkNodeUnhealthy
    ```
 
-4. **Expected Behavior**
-   - Node-3 will process the enqueue locally
-   - Node-3 will attempt to replicate to node-1 (new replica)
-   - If replication fails (node-2 still down), log warning but continue
-   - **At-least-once delivery still guaranteed** (messages won't be lost)
+   After this call:
+   - Raft updates topology: `node-2.status = UNHEALTHY`
+   - Syncs to all nodes via Raft consensus
+   - QueueRouter.getAvailableReplica() now filters out node-2
+   - Future replications skip node-2
 
-5. **Restart Failed Node (Optional)**
-   - Start node-2 again on same port with same node-id
-   - Raft will catch it up with log replay
-   - Rebalancing happens automatically (topology sync via Raft)
+**Phase 3: Rebalance Queues (Script-Triggered)**
 
-6. **Verify Cluster Health**
+3. **Run Rebalancing Script**
    ```bash
-   # Check metadata again, should show new topology
-   grpcurl -plaintext -d '{"queue_name": "orders"}' localhost:50053 \
+   # Script reads current topology and triggers rebalancing
+   # Rebalancing algorithm:
+   #   1. Recalculate consistent hash ring with healthy nodes only
+   #   2. For each queue, determine new leader and replicas
+   #   3. For queues with new leaders: replicate all messages to new leader
+   #   4. For queues with changed replicas: update replica list
+
+   ./scripts/rebalance-cluster.sh \
+       --cluster-nodes="localhost:50051,localhost:50052,localhost:50053" \
+       --replication-factor=2
+   ```
+
+   Rebalancing performs:
+   - **Hash Ring Recalculation**: `hash("orders") % 2` → node-1 (was node-2)
+   - **Message Migration**: Messages replicate from old leader to new leader
+   - **Replica Update**: Messages propagate to new replica nodes
+   - **Status**: Queues gradually marked as rebalanced
+
+4. **Verify Rebalancing Complete**
+   ```bash
+   # Check queue metadata - should show new leaders
+   grpcurl -plaintext -d '{"queue_name": "orders"}' localhost:50051 \
        com.keychain.api.QueueService/GetQueueMetadata
+
+   # Response: leader=node-1, replicas=[node-3] (node-2 removed)
+   ```
+
+**Phase 4: Redirect Clients (Manual)**
+
+5. **Update Client Configuration**
+   - Clients read new metadata via GetQueueMetadata
+   - Redirect enqueue/dequeue requests to new leaders
+   - Or update load balancer to route to healthy nodes only
+
+**Phase 5: Recovery (Optional)**
+
+6. **Restart Failed Node**
+   ```bash
+   # Restart node-2 on same port with same node-id
+   java -Djava.net.preferIPv4Stack=true \
+       -jar target/keychain-queue-service-jar-with-dependencies.jar \
+       --mode=DISTRIBUTED --node-id=node-2 --port=50052 \
+       --config=config/distributed-3node.yaml
+   ```
+
+   After restart:
+   - Node-2 joins cluster with UNHEALTHY status
+   - Raft catches it up with log replay
+   - Admin must mark it HEALTHY again:
+   ```bash
+   grpcurl -plaintext \
+       -d '{"node_id": "node-2"}' \
+       localhost:50051 \
+       com.keychain.api.ClusterManagement/MarkNodeHealthy
+   ```
+
+7. **Re-Rebalance with All Nodes (Optional)**
+   ```bash
+   # Once node-2 is healthy, optionally rebalance again
+   # to restore 3-node load distribution
+   ./scripts/rebalance-cluster.sh \
+       --cluster-nodes="localhost:50051,localhost:50052,localhost:50053" \
+       --replication-factor=2
    ```
 
 ### Best Practices for Multi-Instance Deployment
