@@ -161,12 +161,8 @@ public class ConfigLoader {
                     config.setPort(Integer.parseInt(portObj.toString()));
                 }
 
-                Object clusterNameObj = server.get("clusterName");
-                if (clusterNameObj == null) {
-                    // Try looking for discoveryMode to get clusterName from cluster section
-                    logger.info("DEBUG: clusterName not in server section");
-                }
-                config.setClusterName((String) clusterNameObj);
+                config.setNodeId((String) server.get("nodeId"));
+                config.setClusterName((String) server.get("clusterName"));
 
                 String discoveryStr = (String) server.getOrDefault("discoveryMode", "STATIC");
                 config.setDiscoveryMode(DiscoveryMode.valueOf(discoveryStr));

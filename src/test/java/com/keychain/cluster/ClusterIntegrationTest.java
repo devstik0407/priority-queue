@@ -171,12 +171,12 @@ class ClusterIntegrationTest {
         NodeInfo node = topology.getNode("node-1");
         long lastHeartbeat = node.getLastHeartbeat();
 
-        Thread.sleep(100);
+        Thread.sleep(50);  // Wait for clock to advance
 
         node.markHealthy();
         long newHeartbeat = node.getLastHeartbeat();
 
-        assertTrue(newHeartbeat >= lastHeartbeat);
+        assertTrue(newHeartbeat >= lastHeartbeat, "New heartbeat should be >= old heartbeat");
         assertTrue(node.getTimeSinceLastHeartbeat() >= 0);
     }
 
